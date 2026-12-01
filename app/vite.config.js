@@ -13,6 +13,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: '@space/shared/cards', replacement: path.resolve(root, '../shared/src/cards') },
+      { find: '@space/shared/games', replacement: path.resolve(root, '../shared/src/games') },
       { find: '@space/shared/orientation', replacement: path.resolve(root, '../shared/src/orientation.js') },
       { find: '@space/shared', replacement: path.resolve(root, '../shared/src/index.js') },
     ],

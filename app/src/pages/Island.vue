@@ -59,7 +59,7 @@ const TABLES = [
   { id: 'mahjong', icon: 'mahjong', tone: 'green', name: '麻将', desc: '推倒胡 · 番数制' },
 ];
 
-// 亲子小游戏六款（#/kids/<id>，KidHost 承载，纯本地零 API；棋类支持人机/多人同屏）
+// 亲子小游戏九款（#/kids/<id>，KidHost 承载，纯本地零 API；棋类支持人机/多人同屏）
 const KID_GAMES = [
   { id: 'whack', icon: 'hammer', tone: 'coral', name: '打地鼠', desc: '看谁手快 · 反应力' },
   { id: 'fishing', icon: 'fish', tone: 'blue', name: '小猫钓鱼', desc: '人机 / 2-4 人同屏' },
@@ -67,6 +67,9 @@ const KID_GAMES = [
   { id: 'checkers', icon: 'pegs', tone: 'orange', name: '跳棋', desc: '人机 / 2-4 人同屏' },
   { id: 'ludo', icon: 'dice', tone: 'coral', name: '飞行棋', desc: '人机 / 2-4 人同屏' },
   { id: 'gomoku', icon: 'gomoku', tone: 'purple', name: '五子棋', desc: '人机 / 2 人同屏' },
+  { id: 'chess', icon: 'chess', tone: 'coral', name: '象棋', desc: '人机 / 2 人同屏' },
+  { id: 'go', icon: 'go', tone: 'green', name: '围棋', desc: '人机 / 2 人同屏' },
+  { id: 'javelinwar', icon: 'javelinwar', tone: 'orange', name: '投矛战争', desc: '双人互射 / 单人挑战' },
 ];
 
 // 24 viewBox · stroke 2 圆头线性图标

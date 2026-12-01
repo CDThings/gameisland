@@ -1,4 +1,4 @@
-// v1.94 亲子小游戏注册表：六款纯本地游戏（零 API，离线/访客可玩，与四牌桌同模式）
+// v1.94 亲子小游戏注册表：九款纯本地游戏（零 API，离线/访客可玩，与四牌桌同模式）
 // recordType 决定 KidHost 战绩 chip 与结算写档：
 //   best-high=分越高越好（打地鼠） / best-low=秒数越短越好（扫雷） / wins=累计胜场（棋类） / null=无数值（自由玩）
 // rules = 「玩法」弹层文案（可爱短句，孩子能直接读懂；v1.94 UI/UE 轮加入）
@@ -64,10 +64,41 @@ export const KID_GAMES = {
       '双人同屏：轮流点同一块棋盘，轮到谁谁落子',
     ],
   },
+  // 新三款（同步自主线 v2.43）：象棋 / 围棋 / 双人投矛战争（shared 同构引擎 + 纯本地零 API）
+  chess: {
+    id: 'chess', name: '象棋', goal: '将死对方的将/帅就赢', comp: lazy(() => import('./ChessGame.vue')), recordType: 'wins', recordText: '胜 {n} 场',
+    rules: [
+      '红先黑后，轮流走自己的棋子',
+      '马走日象走田，车走直线炮翻山',
+      '兵过了河还能左右走，小卒也能立大功',
+      '将、帅不能面对面，被将死或无路可走就输',
+      '双人同屏：轮流点同一块棋盘，红先黑后',
+    ],
+  },
+  go: {
+    id: 'go', name: '围棋', goal: '围出更多地盘就赢', comp: lazy(() => import('./GoGame.vue')), recordType: 'wins', recordText: '胜 {n} 场',
+    rules: [
+      '黑白轮流落子，黑棋先走',
+      '把对方的棋子围到没气，就能提走',
+      '自己没气的点不能下（自杀不行）',
+      '两人都不想下了就点「虚着」，双方都虚着就数子',
+      '白棋贴 3.75 子，数一数谁的地盘大',
+    ],
+  },
+  javelinwar: {
+    id: 'javelinwar', name: '投矛战争', goal: '把对方堡垒投穿就赢', comp: lazy(() => import('./JavelinWarGame.vue')), recordType: 'wins', recordText: '胜 {n} 场',
+    rules: [
+      '左右两座堡垒轮流互掷投矛，各 3 颗心',
+      '在战场上按住拖动：方向=角度、距离=力度',
+      '虚线就是预计轨迹（连风都算进去了），拖到满意再点发射！',
+      '看风力：箭头指向哪边，矛就会被吹过去',
+      '先打破对方堡垒（3 心扣完）就赢',
+    ],
+  },
 };
 
 /** 岛内专区的展示顺序（Island.vue 与 KidHost 共用） */
-export const KID_ORDER = ['whack', 'fishing', 'mines', 'checkers', 'ludo', 'gomoku'];
+export const KID_ORDER = ['whack', 'fishing', 'mines', 'checkers', 'ludo', 'gomoku', 'chess', 'go', 'javelinwar'];
 
 export function loadKidRecord(id) {
   try { return JSON.parse(localGet('cando.kids.rec.' + id) || '{}'); }

@@ -12,6 +12,7 @@ import { recognize, TYPE_CN } from '@space/shared/cards/guandan/combos';
 import CardView from '../ui/cards/CardView.vue';
 import SeatBlock from '../ui/cards/SeatBlock.vue';
 import { sfx } from '../ui/sfx.js';
+import { cardScale, toggleCardScale } from '../ui/cardScale.js';
 import { localGet, localSet, localRemove } from '../env.js';
 
 const router = useRouter(); // v2.03 回岛（replace，不堆历史栈）
@@ -31,12 +32,14 @@ const S = reactive({
   screen: 'menu',   // menu | table | handEnd | over
   m: null,
   sel: [],
+  lens: null,       // v2.53b 牌池放大镜：{ seat, cards, combo } | null
+  barOpen: false,   // v2.53c 顶栏详情浮层：默认收起（自动隐藏），点「详情」手动弹出，6s 无操作自动收起
   auto: false,
   fast: false,
   level: 2,         // AI 难度（v1.49 五级：0普通/1进阶/2高阶(默认零回归)/3地域/4绝望）
   toast: null
 });
-let aiTimer = 0, toastTimer = 0;
+let aiTimer = 0, toastTimer = 0, barTimer = 0;
 
 // 模板可读绑定
 const m = computed(() => S.m);
@@ -45,6 +48,36 @@ const auto = computed(() => S.auto);
 const fast = computed(() => S.fast);
 const toast = computed(() => S.toast);
 const names = NAMES;
+const big = computed(() => cardScale.value === 'large'); // 大字模式当前态（模板按钮文案用）
+const toggleBig = toggleCardScale;
+const lens = computed(() => S.lens); // 牌池放大镜态
+const barOpen = computed(() => S.barOpen); // 顶栏详情浮层态
+function toggleBar() {
+  S.barOpen = !S.barOpen;
+  clearTimeout(barTimer);
+  if (S.barOpen) barTimer = setTimeout(() => (S.barOpen = false), 6000); // 自动隐藏：弹出 6s 后收起
+}
+function closeBar() { S.barOpen = false; clearTimeout(barTimer); }
+// v2.53b 牌池统一基础档：≥7 张只画前 6 张（6/7/8 炸全是同点数牌，截断零信息损失；钢板/三连对 6 张画得下），×N 徽标报真实总数
+const shownTrick = (act) => (act?.kind === 'play' && act.cards.length >= 7 ? act.cards.slice(0, 6) : (act?.cards || []));
+function openLens(act, seat) {
+  if (!act || act.kind !== 'play' || !S.m) return;
+  S.lens = { seat, cards: act.cards, combo: act.combo || null };
+}
+function closeLens() { S.lens = null; }
+// 领出牌型的主点数（横幅"钢板 K"：要压多大一眼可见）。
+// combos.main 是双尺混用：单/对/三/带/炸=力量值（2→0 … A→12、级牌=13、小王=14、大王=15），连张类=点值（顶牌 2~14）
+const leaderMain = computed(() => {
+  const c = S.m?.leaderCombo;
+  if (!c || c.main == null) return '';
+  const t = c.type, main = c.main;
+  if (t === 'straight' || t === 'runpairs' || t === 'steelplate' || t === 'straight_flush') return lvlLabel(main);
+  if (main === 15) return '大王';
+  if (main === 14) return '小王';
+  if (main === 13) return lvlLabel(S.m.handLevel); // 级牌担纲：显示本局级牌点
+  if (main >= 0 && main <= 12) return lvlLabel(main + 2);
+  return '';
+});
 
 function showToast(msg, ok) {
   S.toast = { msg, ok: !!ok };
@@ -149,7 +182,7 @@ function newMatch(seed) {
     showToast('开局失败，请重试', false);
     return;
   }
-  S.sel = []; S.auto = false; S.fast = false;
+  S.sel = []; S.lens = null; S.barOpen = false; S.auto = false; S.fast = false;
   S.screen = 'table';
   sfx.deal(); // 发牌音（v1.15 即时反馈）
   save();
@@ -276,6 +309,7 @@ function nextHand() {
 function quitToMenu() {
   clearTimeout(aiTimer);
   S.auto = false;
+  S.lens = null;
   if (S.m && !S.m.matchOver) save();
   S.screen = 'menu';
 }
@@ -283,6 +317,7 @@ function quitToMenu() {
 function leaveIsland() {
   clearTimeout(aiTimer);
   S.auto = false;
+  S.lens = null;
   if (S.m && !S.m.matchOver) save();
   router.replace('/island');
 }
@@ -344,29 +379,40 @@ window.__guandan = {
 };
 
 onMounted(() => { if (canContinue()) S.screen = 'menu'; });
-onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
+onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); clearTimeout(barTimer); });
 </script>
 
 <template>
   <div class="gtable">
   <!-- 牌桌 -->
-  <div class="table-wrap" v-if="screen === 'table' && m">
+  <div class="table-wrap" v-if="screen === 'table' && m" @click.capture="closeBar">
     <div class="topbar">
-      <span class="title">掼蛋 · 第 {{ m.handNo }} 副</span>
-      <span class="chip level">级牌 <b>{{ lvlLabel(m.handLevel) }}</b> · 逢人配=红桃{{ lvlLabel(m.handLevel) }}</span>
-      <span class="chip">打级方 <b>{{ teamName(m.leaderTeam) }}</b></span>
-      <span class="chip">AI <b>{{ levelCn(S.level) }}</b></span>
-      <span class="chip">自家
-        <span class="lvl-track"><i v-for="d in teamProgress(0)" :key="d.v" class="dot" :class="{ on: d.on }">{{ lvlLabel(d.v) }}</i></span>
-      </span>
-      <span class="chip">对家
-        <span class="lvl-track"><i v-for="d in teamProgress(1)" :key="d.v" class="dot" :class="{ on: d.on }">{{ lvlLabel(d.v) }}</i></span>
-      </span>
-      <span style="flex:1"></span>
-      <span class="chip offline">单机 · 不计积分</span>
-      <button class="btn ghost tiny" @click="toggleFast">{{ fast ? '慢速' : '快速' }}</button>
-      <button class="btn ghost tiny" @click="quitToMenu">菜单</button>
-      <button class="btn ghost tiny" @click="leaveIsland">回岛</button>
+      <!-- v2.53c slim 常显行：只留对局最关键信息 + 大字开关，一行不换行，把手牌让回首屏 -->
+      <div class="bar-slim">
+        <span class="title">第 {{ m.handNo }} 副</span>
+        <span class="chip mini">级牌 <b>{{ lvlLabel(m.handLevel) }}</b></span>
+        <span class="chip mini">自 <b>{{ lvlLabel(m.teamLevels[0]) }}</b> · 对 <b>{{ lvlLabel(m.teamLevels[1]) }}</b></span>
+        <span style="flex:1"></span>
+        <button class="btn ghost tiny" @click="toggleBig">{{ big ? '标准' : '大字' }}</button>
+        <button v-if="barOpen" class="btn ghost tiny bar-toggle" @click="closeBar">收起 ▴</button>
+        <button v-else class="btn ghost tiny bar-toggle" @click="toggleBar">详情 ▾</button>
+      </div>
+      <!-- 详情浮层：绝对定位下拉，不挤占牌桌高度；6s 无操作自动收起；点牌桌任意处也收起 -->
+      <div class="bar-more" v-show="barOpen" @click="closeBar">
+        <span class="chip level">级牌 <b>{{ lvlLabel(m.handLevel) }}</b> · 逢人配=红桃{{ lvlLabel(m.handLevel) }}</span>
+        <span class="chip">打级方 <b>{{ teamName(m.leaderTeam) }}</b></span>
+        <span class="chip">AI <b>{{ levelCn(S.level) }}</b></span>
+        <span class="chip">自家
+          <span class="lvl-track"><i v-for="d in teamProgress(0)" :key="d.v" class="dot" :class="{ on: d.on }">{{ lvlLabel(d.v) }}</i></span>
+        </span>
+        <span class="chip">对家
+          <span class="lvl-track"><i v-for="d in teamProgress(1)" :key="d.v" class="dot" :class="{ on: d.on }">{{ lvlLabel(d.v) }}</i></span>
+        </span>
+        <span class="chip offline">单机 · 不计积分</span>
+        <button class="btn ghost tiny" @click="toggleFast">{{ fast ? '慢速' : '快速' }}</button>
+        <button class="btn ghost tiny" @click="quitToMenu">菜单</button>
+        <button class="btn ghost tiny" @click="leaveIsland">回岛</button>
+      </div>
     </div>
 
     <div class="arena">
@@ -377,10 +423,10 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
         <SeatBlock :m="m" :seat="1" :active="m.turnSeat === 1 && m.phase === 'play'" :trick="trickActions" :names="names" />
         <div class="center">
           <div class="trick-grid" :class="{ 'fx-boom': lastLogIsBomb }">
-            <div v-for="s in [2, 3, 1, 0]" :key="s" class="trick-cell" :class="{ leader: leaderSeat === s }">
-              <div class="cell-name">{{ names[s] }}<span v-if="!m.finishedOrder.includes(s) && m.hands[s].length <= 7" class="report-badge">报 {{ m.hands[s].length }}</span></div>
+            <div v-for="s in [2, 3, 1, 0]" :key="s" class="trick-cell" :class="{ leader: leaderSeat === s, turn: m.phase === 'play' && m.turnSeat === s, latest: m.phase === 'play' && lastPlaySeat === s, acted: cellAction(s)?.kind === 'play' }" @click="openLens(cellAction(s), s)" title="点击看大图">
+              <div class="cell-name">{{ names[s] }}<span class="left-count">剩 {{ m.hands[s].length }}</span><span v-if="!m.finishedOrder.includes(s) && m.hands[s].length <= 7" class="report-badge">报 {{ m.hands[s].length }}</span></div>
               <div class="trick-cards" v-if="cellAction(s)?.kind === 'play'">
-                <span v-for="c in cellAction(s).cards" :key="(S.m?.log?.length || 0) + '-' + c.id" class="tcard" :class="{ red: c.s === 'H' || c.s === 'D', fresh: lastPlaySeat === s }">
+                <span v-for="c in shownTrick(cellAction(s))" :key="(S.m?.log?.length || 0) + '-' + c.id" class="tcard" :class="{ red: c.s === 'H' || c.s === 'D', fresh: lastPlaySeat === s, jB: c.s === 'J' && c.v === 'B', jS: c.s === 'J' && c.v === 'S' }">
                   <b class="rk">{{ rankText(c) }}</b><i class="st">{{ suitText(c) }}</i>
                 </span>
                 <span class="trick-count">×{{ cellAction(s).cards.length }}</span>
@@ -389,7 +435,7 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
               <div class="cell-note wait" v-else>…</div>
             </div>
           </div>
-          <div class="lead-banner" v-if="currentLeader">压着 <b>{{ names[currentLeader.seat] }}</b> · {{ typeCn(currentLeader.cards, m.handLevel) || '牌' }}</div>
+          <div class="lead-banner" v-if="currentLeader">压着 <b>{{ names[currentLeader.seat] }}</b> · {{ typeCn(currentLeader.cards, m.handLevel) || '牌' }}<template v-if="leaderMain"> · <b>{{ leaderMain }}</b></template></div>
           <div class="lead-banner free" v-else>自由领出</div>
         </div>
         <SeatBlock :m="m" :seat="3" :active="m.turnSeat === 3 && m.phase === 'play'" :trick="trickActions" :names="names" />
@@ -403,7 +449,7 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
         </span>
       </div>
       <div class="sel-summary">
-        <template v-if="selCards.length">已选 <b>{{ selCards.length }}</b> 张 → {{ typeCn(selCards, m.handLevel) || '牌型未识别' }}</template>
+        <template v-if="selCards.length">已选 <b>{{ selCards.length }}</b> 张 → <b class="combo">{{ typeCn(selCards, m.handLevel) || '牌型未识别' }}</b></template>
         <template v-else>点选要出的牌 · 级牌 <b>{{ lvlLabel(m.handLevel) }}</b> 仅次于大小王</template>
       </div>
       <div class="hand">
@@ -444,6 +490,20 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
     <div v-if="m.tributeInfo && m.handNo > 1 && !inTribute" class="toast ok" style="top:auto;bottom:120px;left:12px;transform:none">
       {{ m.tributeInfo.resisted ? '本副抗贡（两大王在手）· 头游先出' : '已进贡/还贡 · 头游先出' }}
     </div>
+
+    <!-- v2.53b 牌池放大镜：点击任一"出牌"格弹出大图（适老化自救通道；面板可滚，大牌不受视口约束） -->
+    <div class="overlay" v-if="lens" @click.self="closeLens">
+      <div class="panel lens-panel">
+        <h2>{{ names[lens.seat] }} · {{ TYPE_CN[lens.combo?.type] || '牌' }} <span class="lens-count">×{{ lens.cards.length }}</span></h2>
+        <div class="lens-cards">
+          <CardView v-for="c in lens.cards" :key="lens.seat + '-' + c.id" :card="c" :wild="isWild(c, m.handLevel)" />
+        </div>
+        <div class="actions">
+          <button class="btn primary" style="width:100%" @click="closeLens">收起</button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="toast" class="toast" :class="{ ok: toast.ok }">{{ toast.msg }}</div>
   </div>
 
@@ -459,6 +519,8 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
         <li>官方同型互压：只有牌型相同且张数相同才比大小（组合牌比最大一张）；炸弹阶梯 4炸&lt;5炸&lt;同花顺&lt;6~8炸&lt;四王，炸弹压一切。</li>
         <li>第 2 副起进贡还贡（末游→头游、三游→二游；两大王合持抗贡；还贡≤10）；最后一手全过 → 对家接风。</li>
       <li>嫌手动麻烦？点「自动开局」一人看完全场。</li>
+      <li>看不清牌？顶栏「大字」或下方按钮：所有牌面放大 30%；别人打出的牌点一下那格牌池，弹出大图。</li>
+      <li>顶栏默认只留一行不挡牌；级数进度等详情点「详情 ▾」弹出，6 秒或点牌桌任意处自动收起。</li>
       <li>AI 难度五档（v1.49）：普通→进阶→高阶(默认)→地域→绝望；越往后可读局势、喂搭档、算烧牌越狠。</li>
     </ul>
     <div class="lv-row">
@@ -468,6 +530,7 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
       <div class="actions">
         <button class="btn primary" @click="newMatch()">新开一局</button>
         <button class="btn" v-if="canContinue()" @click="continueMatch">继续上局</button>
+        <button class="btn" @click="toggleBig">{{ big ? '牌面调回标准大小' : '大字模式（牌面放大 30%）' }}</button>
         <button class="btn ghost" @click="leaveIsland">回岛 · 稍后再战</button>
       </div>
     </div>
@@ -528,17 +591,17 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
   --felt-lo: #1f5c43;
   --ink: #0b2b20;
   --card: #fdfdfb;
-  --card-edge: #d9d9cf;
-  --red: #d64550;
-  --black: #22303a;
+  --card-edge: #cfcfc2;
+  --red: #c22b3d;
+  --black: #1c2830;
   --gold: #f2b21b;
   --panel: rgba(9, 38, 29, 0.55);
   --panel-solid: #10352a;
   --txt: #f1faee;
   --txt-dim: #c3dccd;
   --radius: 10px;
-  /* 牌面尺寸随屏宽自适应（46~78px），字号同比缩放 */
-  --card-w: clamp(46px, 4.6vw, 78px);
+  /* 牌面尺寸随屏宽自适应（48~96px），字号同比缩放；× 大字模式系数 --card-scale（适老化，style.css 全局定义） */
+  --card-w: calc(clamp(48px, 4.9vw, 96px) * var(--card-scale));
   --card-ratio: 1.43;
 }
 .gtable #app { height: 100%; }
@@ -553,19 +616,30 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
   gap: 8px;
 }
 
-/* ── 顶栏 ── */
+/* ── 顶栏（v2.53c 双层化）──
+   slim 常显一行=对局关键信息+大字开关；完整详情=绝对定位下拉浮层（手动弹出/6s 自动收起/
+   点牌桌任意处收起），不挤占牌桌高度——竖屏手牌得以整屏放下 */
 .gtable .topbar {
-  position: sticky; top: 0; z-index: 10; /* 长页滚动时菜单/快速按钮随时可达 */
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  position: sticky; top: 0; z-index: 10;
   background: var(--panel); backdrop-filter: blur(4px);
   border: 1px solid rgba(255,255,255,.08);
-  border-radius: var(--radius); padding: 8px 12px;
+  border-radius: var(--radius); padding: 6px 10px;
 }
-.gtable .topbar .title { font-weight: 800; letter-spacing: .5px; font-size: 15px; }
+.gtable .bar-slim { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gtable .bar-slim .title { font-weight: 800; letter-spacing: .5px; font-size: 15px; white-space: nowrap; }
+.gtable .chip.mini { font-size: 12.5px; padding: 2px 7px; white-space: nowrap; }
+.gtable .bar-toggle { white-space: nowrap; }
+.gtable .bar-more {
+  position: absolute; top: calc(100% + 4px); left: 10px; right: 10px; z-index: 15;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: rgba(9, 38, 29, .96); backdrop-filter: blur(6px);
+  border: 1px solid rgba(255,255,255,.12); border-radius: 12px;
+  padding: 9px 11px; box-shadow: 0 8px 22px rgba(0,0,0,.45);
+}
 .gtable .chip {
   display: inline-flex; align-items: center; gap: 5px;
   background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.1);
-  border-radius: 999px; padding: 3px 10px; font-size: 12.5px; color: var(--txt-dim);
+  border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--txt-dim);
 }
 .gtable .chip b { color: var(--txt); font-weight: 700; }
 .gtable .chip.level { border-color: rgba(242,178,27,.5); background: rgba(242,178,27,.12); color: #ffe8b3; }
@@ -606,8 +680,8 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
   background: linear-gradient(135deg, #457b9d, #1d3557);
 }
 .gtable .seat .meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.gtable .seat .name { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; }
-.gtable .seat .sub { font-size: 11px; color: var(--txt-dim); }
+.gtable .seat .name { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; }
+.gtable .seat .sub { font-size: 12px; color: var(--txt-dim); }
 .gtable .seat .cnt {
   margin-left: auto; font-size: 18px; font-weight: 800; color: var(--txt);
   min-width: 26px; text-align: center;
@@ -628,7 +702,7 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
 /* 中央出牌展示：2×2 各家"面前"出牌位（对家上/自家下/左右侧家）——小牌横向堆叠，固定高度不撑页 */
 .gtable .trick-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
-  width: 100%; max-width: 560px; margin: 0 auto;
+  width: 100%; max-width: 720px; margin: 0 auto;
   background: var(--panel); border: 1px solid rgba(255,255,255,.07);
   border-radius: 14px; padding: 10px;
 }
@@ -643,28 +717,49 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
   border-color: var(--gold); box-shadow: 0 0 0 2px rgba(242,178,27,.28);
   background: rgba(242,178,27,.08);
 }
-.gtable .trick-cell .cell-name { font-size: 11px; color: var(--txt-dim); font-weight: 700; }
-.gtable .report-badge { margin-left: 6px; padding: 1px 6px; border-radius: 8px; background: rgba(242,178,27,.18); border: 1px solid rgba(242,178,27,.55); color: #f2b21b; font-size: 10px; font-weight: 700; }
+/* v2.53a 轮到谁出牌：绿环直接标在牌池格上（横屏收拢座位条后，这是唯一的"轮次"指示） */
+.gtable .trick-cell.turn {
+  border-color: rgba(143,240,164,.75); box-shadow: 0 0 0 2px rgba(143,240,164,.3);
+  background: rgba(143,240,164,.07);
+}
+.gtable .trick-cell.turn .cell-name { color: #8ff0a4; }
+/* v2.53b 最新出牌白环：一眼锁定刚出的那手，不用在四格里找 */
+.gtable .trick-cell.latest {
+  border-color: rgba(255,255,255,.7); box-shadow: 0 0 0 2px rgba(255,255,255,.28);
+  background: rgba(255,255,255,.06);
+}
+.gtable .trick-cell.latest .cell-name { color: var(--txt); }
+.gtable .trick-cell.acted { cursor: pointer; }
+.gtable .trick-cell .cell-name { font-size: 12px; color: var(--txt-dim); font-weight: 700; }
+.gtable .cell-name .left-count { margin-left: 5px; color: rgba(195,220,205,.75); font-weight: 500; }
+.gtable .report-badge { margin-left: 6px; padding: 1px 6px; border-radius: 8px; background: rgba(242,178,27,.18); border: 1px solid rgba(242,178,27,.55); color: #f2b21b; font-size: 11px; font-weight: 700; }
 .gtable .trick-cell.leader .cell-name { color: var(--gold); }
 .gtable .trick-cell .trick-cards { display: flex; flex-wrap: nowrap; align-items: flex-start; min-width: 0; overflow: visible; }
-/* 牌池小牌 .tcard：独立类，不与 .pcard 全局体系纠缠；max() 下限保证小屏可读；负 margin 重叠让左上角点数/花色始终可见 */
+/* 牌池小牌 .tcard：独立类，不与 .pcard 全局体系纠缠。
+   v2.53b 适老化二轮：全档统一基础尺寸（v2.53a 的 .many 缩档体系移除——≥7 张改为只画前 6 张 + ×N，
+   6/7/8 炸同点数截断零信息损失），点数占比 .40→.48、重叠 -25%→-22% 保"10"完整露出 */
+.gtable .trick-cards { --tcv: .78; }
 .gtable .tcard {
-  position: relative; width: max(calc(var(--card-w) * .62), 20px);
-  height: calc(max(calc(var(--card-w) * .62), 20px) * var(--card-ratio));
+  position: relative; width: calc(var(--card-w) * var(--tcv));
+  height: calc(var(--card-w) * var(--tcv) * var(--card-ratio));
   background: var(--card); border: 1px solid var(--card-edge); border-radius: 3px;
   box-shadow: 0 1px 2px rgba(0,0,0,.3); flex: 0 0 auto; color: var(--black);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  line-height: 1.05;
 }
-.gtable .tcard + .tcard { margin-left: calc(var(--card-w) * -.34); }
-.gtable .tcard .rk { position: absolute; top: 1px; left: 2px; font-size: max(calc(var(--card-w) * .24), 7px); font-weight: 800; line-height: 1.05; letter-spacing: -.5px; }
-.gtable .tcard .st { position: absolute; top: calc(max(calc(var(--card-w) * .24), 7px) * 1.15 + 2px); left: 2px; font-size: max(calc(var(--card-w) * .2), 6px); font-style: normal; line-height: 1; }
+.gtable .tcard + .tcard { margin-left: calc(var(--card-w) * var(--tcv) * -.22); }
+.gtable .tcard .rk { font-size: calc(var(--card-w) * var(--tcv) * .48); font-weight: 900; letter-spacing: -.5px; }
+.gtable .tcard .st { font-size: calc(var(--card-w) * var(--tcv) * .26); font-style: normal; line-height: 1; }
 .gtable .tcard.red { color: var(--red); }
+.gtable .tcard.jB { color: var(--red); }
+.gtable .tcard.jS { color: #3a6ea5; }
 /* v1.15 即时反馈：本圈新出的小牌飞入（backwards 填充，结束不锁死 transform，选牌抬升不受影响） */
 .gtable .tcard.fresh { animation: cardInK .18s steps(2) backwards; }
 .gtable .trick-cell .cell-note { font-size: 16px; font-weight: 800; color: var(--txt-dim); align-self: center; margin-top: 6px; }
 .gtable .trick-cell .cell-note.wait { color: rgba(195,220,205,.4); font-size: 20px; }
-.gtable .trick-count { position: absolute; right: 7px; top: 5px; font-size: 11px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+.gtable .trick-count { position: absolute; right: 7px; top: 5px; font-size: 12.5px; font-weight: 800; color: var(--gold); text-shadow: 0 1px 2px rgba(0,0,0,.5); }
 .gtable .lead-banner {
-  font-size: 13px; color: var(--txt-dim); background: var(--panel);
+  font-size: 14px; color: var(--txt-dim); background: var(--panel);
   border: 1px solid rgba(255,255,255,.08); border-radius: 999px; padding: 5px 14px;
 }
 .gtable .lead-banner b { color: var(--gold); }
@@ -679,9 +774,9 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
 }
 .gtable .pcard .tl { position: absolute; top: calc(var(--card-w) * .08); left: calc(var(--card-w) * .09); display: flex; flex-direction: column; align-items: center; line-height: .95; }
 .gtable .pcard .br { position: absolute; bottom: calc(var(--card-w) * .08); right: calc(var(--card-w) * .09); transform: rotate(180deg); display: flex; flex-direction: column; align-items: center; line-height: .95; }
-.gtable .pcard .rk { font-size: calc(var(--card-w) * .30); font-weight: 800; }
-.gtable .pcard .st { font-size: calc(var(--card-w) * .26); }
-.gtable .pcard .big { position: absolute; inset: 0; display: grid; place-items: center; font-size: calc(var(--card-w) * .52); opacity: .9; }
+.gtable .pcard .rk { font-size: calc(var(--card-w) * .33); font-weight: 800; }
+.gtable .pcard .st { font-size: calc(var(--card-w) * .28); }
+.gtable .pcard .big { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; place-items: center; font-size: calc(var(--card-w) * .52); opacity: .9; }
 .gtable .pcard.red .rk, .gtable .pcard.red .st, .gtable .pcard.red .big { color: var(--red); }
 .gtable .pcard.black .rk, .gtable .pcard.black .st, .gtable .pcard.black .big { color: var(--black); }
 .gtable .pcard.joker .rk { font-size: calc(var(--card-w) * .22); }
@@ -689,10 +784,10 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
   position: absolute; top: calc(var(--card-w) * -.14); right: calc(var(--card-w) * -.14); background: var(--gold); color: #3a2c00;
   font-size: calc(var(--card-w) * .17); font-weight: 800; border-radius: 999px; padding: 1px calc(var(--card-w) * .09); box-shadow: 0 1px 3px rgba(0,0,0,.4);
 }
-.gtable .pcard.mini { width: calc(var(--card-w) * .6); height: calc(var(--card-w) * .6 * var(--card-ratio)); border-radius: calc(var(--card-w) * .08); }
-.gtable .pcard.mini .rk { font-size: calc(var(--card-w) * .19); }
-.gtable .pcard.mini .st { font-size: calc(var(--card-w) * .16); }
-.gtable .pcard.mini .big { font-size: calc(var(--card-w) * .3); }
+.gtable .pcard.mini { width: calc(var(--card-w) * .72); height: calc(var(--card-w) * .72 * var(--card-ratio)); border-radius: calc(var(--card-w) * .08); }
+.gtable .pcard.mini .rk { font-size: calc(var(--card-w) * .24); }
+.gtable .pcard.mini .st { font-size: calc(var(--card-w) * .21); }
+.gtable .pcard.mini .big { font-size: calc(var(--card-w) * .38); }
 .gtable .pcard.mini .wild-badge { top: calc(var(--card-w) * -.1); right: calc(var(--card-w) * -.1); font-size: calc(var(--card-w) * .13); padding: 0 calc(var(--card-w) * .06); }
 .gtable .pcard.dim { opacity: .4; filter: grayscale(.65); }
 
@@ -708,14 +803,14 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
 }
 .gtable .hand .pcard + .pcard { margin-left: clamp(calc((100% - 27 * var(--card-w)) / 26), calc(-1 * var(--card-w)), 0px); }
 .gtable .hand .pcard { cursor: pointer; transition: transform .15s, box-shadow .15s; }
-.gtable .hand .pcard.sel { transform: translateY(-12px); box-shadow: 0 0 0 2px var(--gold), 0 8px 16px rgba(0,0,0,.4); z-index: 1; }
+.gtable .hand .pcard.sel { transform: translateY(-16px); box-shadow: 0 0 0 3px var(--gold), 0 8px 16px rgba(0,0,0,.4); z-index: 1; }
 .gtable .hand .pcard.dim { opacity: .92; }
 
 /* 控制按钮 */
 .gtable .controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 10px; }
 .gtable .btn {
-  font-size: 14px; font-weight: 900; border: 2px solid var(--ink); border-radius: 0; cursor: pointer;
-  padding: 9px 18px; color: #fff; background: #457b9d;
+  font-size: 15px; font-weight: 900; border: 2px solid var(--ink); border-radius: 0; cursor: pointer;
+  padding: 10px 20px; color: #fff; background: #457b9d;
   box-shadow: 0 3px 0 var(--ink); transition: transform .05s steps(2), box-shadow .05s steps(2);
 }
 .gtable .btn:active { transform: translateY(3px); box-shadow: 0 0 0 var(--ink); }
@@ -727,12 +822,12 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
 .gtable .btn.ghost { background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.15); }
 .gtable .btn.tiny { padding: 6px 12px; font-size: 12.5px; }
 
-.gtable .turn-hint { font-size: 12.5px; color: var(--txt-dim); text-align: center; margin-top: 6px; min-height: 18px; }
+.gtable .turn-hint { font-size: 13.5px; color: var(--txt-dim); text-align: center; margin-top: 6px; min-height: 18px; }
 .gtable .turn-hint.you { color: var(--gold); font-weight: 700; }
 
 /* ── 浮层面板（弹层可滚动：面板高于屏幕时按钮不会被截死，手机横屏关键）── */
 .gtable .overlay {
-  position: fixed; inset: 0; background: rgba(4, 20, 15, .72); backdrop-filter: blur(3px);
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(4, 20, 15, .72); backdrop-filter: blur(3px);
   display: grid; place-items: center; padding: 16px; z-index: 20;
   overflow-y: auto; -webkit-overflow-scrolling: touch;
 }
@@ -787,15 +882,16 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
   scrollbar-width: thin; min-height: 26px;
 }
 .playlog .logchip {
-  flex: 0 0 auto; font-size: 11.5px; color: var(--txt-dim);
+  flex: 0 0 auto; font-size: 12px; color: var(--txt-dim);
   background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.09);
   border-radius: 999px; padding: 2px 9px; white-space: nowrap;
 }
 .playlog .logchip b { color: var(--txt); font-weight: 700; }
 .playlog .logchip.me { border-color: rgba(242,178,27,.45); background: rgba(242,178,27,.1); }
 .playlog .logchip.me b { color: var(--gold); }
-.sel-summary { text-align: center; font-size: 12.5px; color: var(--txt-dim); min-height: 16px; margin-top: 6px; }
+.sel-summary { text-align: center; font-size: 13.5px; color: var(--txt-dim); min-height: 16px; margin-top: 6px; }
 .gtable .sel-summary b { color: var(--gold); }
+.gtable .sel-summary b.combo { font-size: 15.5px; }
 
 @media (max-width: 640px) {
 .gtable .arena .mid-row { grid-template-columns: 1fr; gap: 8px; }
@@ -804,12 +900,16 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
 }
 
 
-/* ── 手机横屏（≤480px 高）：高度优先约束，整桌一屏放下，手牌单行 ── */
+/* ── 手机横屏（≤480px 高）：高度优先约束，整桌一屏放下，手牌单行 ──
+   v2.53a 适老化：牌宽公式 (100vw-148)/24 → (100vw-60)/14 —— 旧式 844px 宽横屏每牌仅 29px；
+   新式 56px（重叠持牌下每张仍露 ~75% 点数区完整可见），高度项与封顶同步放宽 */
 @media (orientation: landscape) and (max-height: 480px) {
   .gtable {
-    --card-w: min(calc((var(--vh, 100vh) - 178px) / 1.43), calc((100vw - 148px) / 24), 44px);
+    --card-w: calc(min(calc((var(--vh, 100vh) - 178px) / 1.43), calc((100vw - 60px) / 14), 56px) * var(--card-scale));
   }
-  .gtable .table-wrap { min-height: 0; height: var(--vh, 100vh); overflow-y: auto; gap: 4px; padding: 6px 8px calc(4px + env(safe-area-inset-bottom)); }
+  .gtable .chip.offline { display: none; } /* 顶栏一行化 */
+  .gtable .trick-cards { --tcv: .60; } /* 横屏一屏高度预算锁定：基础档 .60（点数 .48 补偿可读性） */
+  .gtable .table-wrap { min-height: 0; height: var(--vh, 100vh); overflow-y: auto; gap: 3px; padding: 4px 8px calc(3px + env(safe-area-inset-bottom)); }
   /* 弹层（菜单/副牌结算/还贡/整场结束）：横屏必可滚，按钮不允许被截在屏外 */
   .gtable .overlay { padding: 8px; }
   .gtable .panel { padding: 12px 16px; gap: 8px; max-height: calc(var(--vh, 100vh) - 12px); }
@@ -819,44 +919,89 @@ onBeforeUnmount(() => { clearTimeout(aiTimer); clearTimeout(toastTimer); });
   .gtable .menu .slogan { font-size: 11.5px; margin-bottom: 6px; }
   .gtable .menu ul { font-size: 11.5px; line-height: 1.55; margin-bottom: 8px; }
   .gtable .overlay .hand { max-height: 140px; }
-  .gtable .topbar { gap: 6px; padding: 4px 8px; }
+  .gtable .topbar { padding: 3px 8px; }
   .gtable .topbar .title { font-size: 14px; }
-  .gtable .topbar .chip { font-size: 11px; padding: 2px 8px; }
-  .gtable .lvl-track { display: none; }
-  .gtable .topbar .btn.tiny { padding: 3px 8px; font-size: 11px; }
-  .gtable .arena { flex: 0 0 auto; min-height: 0; }
-  .gtable .arena .top-row { padding: 0; }
-  .gtable .arena .mid-row { min-height: 0; grid-template-columns: 150px 1fr 150px; }
-  .gtable .seat { min-width: 0; }
-  .gtable .arena .mid-row { gap: 6px; }
-  .gtable .trick-grid { padding: 4px; gap: 4px; max-width: 460px; }
+  .gtable .topbar .chip { font-size: 11.5px; padding: 2px 8px; }
+  .gtable .topbar .btn.tiny { padding: 3px 8px; font-size: 11.5px; }
+  .gtable .bar-more { left: 8px; right: 8px; }
+  .gtable .arena { flex: 0 0 auto; min-height: 0; gap: 4px; }
+  /* v2.53a 横屏收拢：座位条全部并入牌池格（.turn 绿环=轮次、剩N张=点数），高度让给牌面、整桌一屏 */
+  .gtable .arena .top-row { display: none; }
+  .gtable .arena .mid-row { min-height: 0; grid-template-columns: 1fr; gap: 4px; }
+  .gtable .arena .seat { display: none; }
+  .gtable .trick-grid { padding: 4px; gap: 4px; max-width: 640px; }
   .gtable .trick-cell { padding: 3px 6px; } /* 高度自然增长，横屏不再锁死（曾锁 18px 预算裁掉牌面） */
-  .gtable .trick-cell .cell-name { font-size: 10px; }
-  .gtable .lead-banner { padding: 2px 10px; font-size: 12px; }
-  .gtable .seat { padding: 3px 5px; gap: 4px; }
-  .gtable .seat .avatar { width: 26px; height: 26px; font-size: 11px; }
-  .gtable .seat .name { font-size: 11px; }
-  .gtable .seat .sub { display: none; }
-  .gtable .seat .bk { width: 10px; height: 14px; }
-  .gtable .seat .cnt { font-size: 11px; }
+  .gtable .trick-cell .cell-name { font-size: 11.5px; }
+  .gtable .mid-row .center { gap: 6px; }
+  .gtable .lead-banner { padding: 1px 10px; font-size: 13px; }
   .gtable .playlog { display: none; }
-  .gtable .sel-summary { margin-top: 2px; min-height: 14px; font-size: 11px; }
-  .gtable .hand { padding: 2px; } /* 单行重叠已在基础样式，横屏不再横向滑动 */
-  .gtable .handzone { padding: 4px 10px; }
-  .gtable .controls { margin-top: 3px; gap: 6px; }
-  .gtable .controls .btn { padding: 5px 14px; font-size: 12px; min-width: 0; }
+  .gtable .sel-summary { margin-top: 1px; min-height: 13px; font-size: 12.5px; }
+  .gtable .hand { padding: 2px; min-height: calc(var(--card-w) * var(--card-ratio)); } /* 精确手牌高（基础档留 1.55 缓冲），横屏一屏预算更紧 */
+  .gtable .handzone { padding: 3px 10px; }
+  .gtable .controls { margin-top: 2px; gap: 6px; }
+  .gtable .controls .btn { padding: 4px 12px; font-size: 12.5px; min-width: 0; }
   .gtable .controls .btn.primary { min-width: 64px; }
-  .gtable .turn-hint { margin-top: 2px; font-size: 11px; min-height: 13px; }
+  .gtable .turn-hint { display: none; } /* 轮次信息由绿环+横幅承载；此行在极矮横屏必然被裁，直接隐藏 */
 }
 @media (orientation: landscape) and (max-height: 480px) and (max-width: 520px) {
-  .gtable { --card-w: min(calc((var(--vh, 100vh) - 178px) / 1.43), calc((100vw - 140px) / 24), 34px); }
+  .gtable { --card-w: calc(min(calc((var(--vh, 100vh) - 178px) / 1.43), calc((100vw - 52px) / 14), 44px) * var(--card-scale)); }
 }
-/* ── v1.53 手机竖屏：27 张单行重叠叠死（360px 屏每牌仅露 ~11px，难操作）→ 两行换牌（14+13）──
-   牌宽随屏宽自适应（每行 14 张），行间 3px 间距、取消横向重叠 → 竖屏不再堆叠、可逐张点选 */
+/* ── 手机竖屏（v1.53 两行 14 张 → v2.53a 三行适老化）──
+   旧式 (100vw-110px)/14 在 390px 屏每牌仅 ~20px、点数 6px 不可读（中老年投诉主因）；
+   新式 (100vw-60px)/9 → 390px 屏 ~37px、点数 14px（计上 3px gap 实际每行收敛 8 张、27 张约 4 行）；
+   110px 扣减欠账修正为实际 60px。大字模式下牌宽 ×1.3，每行回落到 7 张换更大牌面（页面滚动兜底） */
 @media (orientation: portrait) {
-  .gtable { --card-w: min(54px, calc((100vw - 110px) / 14)); }
+  .gtable { --card-w: calc(min(64px, calc((100vw - 60px) / 9)) * var(--card-scale)); }
+  .gtable .trick-grid { padding: 6px; } /* 格子加宽 8px：6 张统一基础档在 390 屏恰好装下 */
   .gtable .hand { flex-wrap: wrap; gap: 3px; row-gap: 5px; justify-content: center; min-height: 0; }
   .gtable .hand .pcard + .pcard { margin-left: 0; }
   .gtable .handzone { padding: 8px 6px; }
+  /* 竖屏无横向重叠 → 角标可以更大：点数 0.38 / 花色 0.30（横屏桌面基础档 0.33/0.28） */
+  .gtable .pcard .rk { font-size: calc(var(--card-w) * .38); }
+  .gtable .pcard .st { font-size: calc(var(--card-w) * .30); }
+}
+/* v2.53b 宽屏牌池格加宽：6 张统一基础档在 720 格放不下 1920 宽的 73px 牌（359>332），≥1600 放宽到 860 */
+@media (min-width: 1600px) {
+  .gtable .trick-grid { max-width: 860px; }
+}
+/* v2.53b 牌池放大镜：点击出牌格看大图（面板独立 --card-w，不受视口档位影响） */
+.gtable .lens-panel { width: min(520px, 94vw); }
+.gtable .lens-cards {
+  --card-w: clamp(72px, 17vw, 120px);
+  display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;
+}
+.gtable .lens-cards .pcard { cursor: default; }
+.gtable .lens-count { color: var(--gold); font-size: 16px; margin-left: 4px; }
+/* ── 大字模式（html[data-card-scale="large"]，开关 ui/cardScale.js）：
+   牌面已随 --card-scale ×1.3；这里补文字档、牌池档位与一屏收口：
+   桌面牌池 .65/.45 + 格子加宽到 900（0.78×1.3 会横向溢出）；竖屏炸弹 .50；
+   极矮横屏手牌吃满 ×1.3（大字核心收益）、牌池回降到标准尺寸并抠间隙保控制按钮一屏可达 ── */
+html[data-card-scale="large"] .gtable .sel-summary,
+html[data-card-scale="large"] .gtable .turn-hint { font-size: 15px; }
+html[data-card-scale="large"] .gtable .sel-summary b.combo { font-size: 17px; }
+html[data-card-scale="large"] .gtable .lead-banner { font-size: 15.5px; }
+html[data-card-scale="large"] .gtable .trick-cell .cell-name,
+html[data-card-scale="large"] .gtable .chip,
+html[data-card-scale="large"] .gtable .seat .name { font-size: 14px; }
+html[data-card-scale="large"] .gtable .toast { font-size: 15px; }
+html[data-card-scale="large"] .gtable .controls .btn { font-size: 17px; padding: 12px 24px; }
+html[data-card-scale="large"] .gtable .playlog { display: none; }
+html[data-card-scale="large"] .gtable .trick-cards { --tcv: .65; }
+html[data-card-scale="large"] .gtable .trick-grid { max-width: 900px; }
+@media (orientation: portrait) {
+  html[data-card-scale="large"] .gtable .trick-cards { --tcv: .60; } /* 大字竖屏：6 张统一档在 ~147px 格内恰好装下（.65 会超 5px） */
+}
+/* 极矮横屏 + 大字：牌池回降标准尺寸（.46×1.3 ≈ 标准 .60），按钮维持标准档，间隙抠到底保一屏 */
+@media (orientation: landscape) and (max-height: 480px) {
+  html[data-card-scale="large"] .gtable .trick-cards { --tcv: .46; }
+  html[data-card-scale="large"] .gtable .controls .btn { font-size: 12.5px; padding: 4px 12px; }
+  html[data-card-scale="large"] .gtable .hand { padding: 1px; }
+  html[data-card-scale="large"] .gtable .handzone { padding: 1px 10px; }
+  html[data-card-scale="large"] .gtable .sel-summary { margin-top: 0; font-size: 12px; min-height: 12px; }
+  html[data-card-scale="large"] .gtable .sel-summary b.combo { font-size: 13.5px; }
+  html[data-card-scale="large"] .gtable .controls { margin-top: 0; }
+  html[data-card-scale="large"] .gtable .lead-banner { padding: 0 10px; font-size: 13px; }
+  html[data-card-scale="large"] .gtable .mid-row .center { gap: 4px; }
+  html[data-card-scale="large"] .gtable .table-wrap { padding-top: 2px; padding-bottom: 1px; }
 }
 </style>

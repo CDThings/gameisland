@@ -1,5 +1,11 @@
 /* 游戏岛 · 像素 2D 全屏风（v1.2 ADR-11）：明亮童趣，16 色，硬描边，禁玻璃拟态 */
 
+/* 大字模式（适老化）全局机制：html[data-card-scale="large"] 时 --card-scale=1.3，标准档默认 1。
+   各牌桌把自己的牌宽变量乘 var(--card-scale) 即接入（掼蛋 .gtable 已接；
+   牛牛 .nn / 德州 .hd / 麻将 .mj 后续各接一行；开关模块 src/ui/cardScale.js，经 env.js 适配层记忆） */
+:root { --card-scale: 1; }
+html[data-card-scale="large"] { --card-scale: 1.3; }
+
 /* ===== 暖纸日常 token 桥（v2 · 2026-10-28）：与宿主 apps/app 的 --hn-* 同值，手动同步自 apps/app/src/styles/tokens.scss =====
    仅影响使用 var(--hn-*) 的页面（当前：游戏岛 Island.vue）；像素风页面继续走 --p* 不受影响 */
 :root {
